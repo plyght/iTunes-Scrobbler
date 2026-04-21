@@ -8,8 +8,8 @@
 
 import Cocoa
 
-@NSApplicationMain
-class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWindowDelegate {
+@main
+final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWindowDelegate {
 
     internal static let addedScrobbling = NSNotification.Name(rawValue: "me.melchor9000.iTunes-Scrobbler.AppDelegate.addedScrobbling")
     internal static let sentScrobblings = NSNotification.Name(rawValue: "me.melchor9000.iTunes-Scrobbler.AppDelegate.sentScrobblings")
@@ -30,11 +30,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWindowDel
         self.lastfm = Lastfm()
         self.updater = GithubUpdater()
 
-        if #available(macOS 10.15, *) {
-            self.service = MusicService()
-        } else {
-            self.service = iTunesService()
-        }
+        // Deployment target is macOS 26 – `Music.app` is the only
+        // supported player, so skip the legacy iTunes branch entirely.
+        self.service = MusicService()
 
         super.init()
         self.service.delegate = self

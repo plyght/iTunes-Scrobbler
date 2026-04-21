@@ -34,12 +34,18 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Get current status for iTunes or Music, to get the song name. You can change this permission in "System Preferences &gt; Security &amp; Privacy &gt; Privacy &gt; Automation".</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>2018-2020 Melchor Garau Madrigal. All rights reserved.</string>
+	<string>2018-2026 Melchor Garau Madrigal. All rights reserved.</string>
 	<key>NSMainStoryboardFile</key>
 	<string>Main</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSUIElement</key>
+	<true/>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSSupportsAutomaticTermination</key>
+	<true/>
+	<key>NSSupportsSuddenTermination</key>
 	<true/>
 </dict>
 </plist>

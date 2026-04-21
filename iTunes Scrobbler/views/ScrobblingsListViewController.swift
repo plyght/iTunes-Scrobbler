@@ -23,16 +23,7 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
 
         titleLabel.stringValue = NSLocalizedString("CACHED_SCROBBLINGS", comment: "ScrobblingListView: Title")
 
-        if NSAppKitVersion.current <= NSAppKitVersion.macOS10_13_4 {
-            let vibrant = VibrantDarkView(frame: view.bounds)
-            vibrant.autoresizingMask = NSView.AutoresizingMask.width.union(.height)
-            vibrant.blendingMode = .behindWindow
-            view.addSubview(vibrant, positioned: .below, relativeTo: nil)
-        }
-
-        if #available(OSX 10.13, *) {
-            table.usesAutomaticRowHeights = true
-        }
+        table.usesAutomaticRowHeights = true
 
         DistributedNotificationCenter.default().addObserver(
             self,

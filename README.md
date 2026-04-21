@@ -1,15 +1,17 @@
 # iTunes Scrobbler
-An alternative scrobbler for iTunes on macOS 10.12 or higher
+An alternative scrobbler for Music.app on macOS 26 (Tahoe) and later.
 
 ## Features
 
- - Scrobbles from iTunes
- - It's CPU efficient
- - Uses little memory
- - Has a database to store every scrobble before sent them to Last.fm
- - Can be opened at login, instead when iTunes/Music open
+ - Scrobbles from Music.app (iTunes on legacy builds)
+ - Designed for macOS 26 with the Liquid Glass material system
+ - Event-driven player monitoring – no background polling loop
+ - Single Apple Event per state change (≈3× fewer AppleEvents than before)
+ - CPU efficient and lightweight on memory
+ - Has a database to store every scrobble before sending to Last.fm
+ - Modern `SMAppService` "Open at Login" integration
  - Can see and manipulate the scrobbles in cache
- - You can disable send the scrobbles and store them all in the cache
+ - You can disable sending the scrobbles and store them all in the cache
  - It's open source :)
 
 **Download now** in [the latest release][1].

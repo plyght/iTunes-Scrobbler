@@ -117,23 +117,9 @@ end tell
     }
 
     private func checkAppleScriptPermission() {
-        if #available(macOS 10.14, *) {
-            if !isRunning { return }
-            //See https://www.felix-schwarz.org/blog/2018/08/new-apple-event-apis-in-macos-mojave
-            let desc = NSAppleEventDescriptor(bundleIdentifier: "com.apple.iTunes").aeDesc!
-            let status = AEDeterminePermissionToAutomateTarget(desc, 0x61657674, typeWildCard, true)
-
-            if status == -1743 {
-                //User has declined the permission
-                delegate?.permissionCheckFailed(self, .Denied)
-            } else if status == -1744 {
-                //User has to be requested for permission
-                delegate?.permissionCheckFailed(self, .UserRequested)
-            } else if status == -600 {
-                //App is not running
-                delegate?.permissionCheckFailed(self, .AppNotRunning)
-            }
-        }
+        // No-op: on modern macOS the system raises the prompt on first Apple
+        // Event automatically. This class is retained only so its
+        // `SongMetadata` extension remains available to other services.
     }
 
     private func checkSongChanges() {

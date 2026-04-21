@@ -37,23 +37,25 @@ class AboutViewController: NSViewController {
             .replacingOccurrences(of: "{THANKS}", with: thanksHtml)
             .replacingOccurrences(of: "{LINK1}", with: "<a href=\"https://github.com/melchor629\">@melchor629</a>")
             .replacingOccurrences(of: "{LINK2}", with: "<a href=\"https://github.com/melchor629/iTunes-Scrobbler/blob/master/LICENSE\">GPL-3.0</a>")
-        var showColorCss = false;
-        if #available(macOS 10.14, *) {
-            showColorCss = NSApp.effectiveAppearance.name == .darkAqua
-        }
+        // Let the web view follow the system appearance automatically on
+        // macOS 26 Liquid Glass – no more manual light/dark colour swap.
         let html = """
         <head>
             <meta charset="utf-8">
+            <meta name="color-scheme" content="light dark">
             <style>
+                :root { color-scheme: light dark; }
                 body {
-                    font-family: -apple-system;
+                    font-family: -apple-system, system-ui;
                     text-align: center;
-                    \(showColorCss ? "color: white;" : "")
+                    color: -apple-system-label;
+                    background: transparent;
                 }
+                a { color: -apple-system-link; }
             </style>
         </head>
         <body><br/>\(aboutHtmlText)</body>
-        """;
+        """
         let attributedText = NSAttributedString(html: html.data(using: .utf8)!, options: [:], documentAttributes: nil)
         if let attributedText = attributedText {
             textLabel.textStorage!.setAttributedString(attributedText)

@@ -110,11 +110,15 @@ class MenuController: NSObject, NSMenuItemValidation {
             .setAction(#selector(MenuController.quit), target: self)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem!.image = NSImage(named: statusBarInactiveIcon)
+        if let button = statusItem!.button {
+            button.image = NSImage(named: statusBarInactiveIcon)
+            button.image?.isTemplate = true
+            button.imageScaling = .scaleProportionallyDown
+        }
         statusItem!.menu = statusMenu
-        statusItem!.highlightMode = true
+        statusItem!.behavior = [.removalAllowed]
 
-        statusItem!.menu!.item(withTag: scrobbledTag)!.isHidden = true;
+        statusItem!.menu!.item(withTag: scrobbledTag)!.isHidden = true
 
         DispatchQueue.main.async {
             self.mustScrobble = DBFacade.shared.sendScrobbles
@@ -218,7 +222,31 @@ class MenuController: NSObject, NSMenuItemValidation {
     @objc func changeRunAtLogin() {
         openAtLogin = !openAtLogin
         DBFacade.shared.openAtLogin = openAtLogin
-        log.debug("Changed open at login to \(openAtLogin) " + (SMLoginItemSetEnabled("me.melchor9000.iTunes-Scrobbler-Launcher" as CFString, openAtLogin) ? "sucessfully" : "unsuccessfully"))
+
+        // macOS 13+ deprecated `SMLoginItemSetEnabled` in favour of
+        // `SMAppService`. On macOS 26 the old API is gone, so use the
+        // modern replacement and fall back only on older systems.
+        if #available(macOS 13.0, *) {
+            let service = SMAppService.loginItem(
+                identifier: "me.melchor9000.iTunes-Scrobbler-Launcher"
+            )
+            do {
+                if openAtLogin {
+                    try service.register()
+                } else {
+                    try service.unregister()
+                }
+                log.debug("Changed open at login to \(openAtLogin) via SMAppService")
+            } catch {
+                log.error("Failed to toggle login item: \(error)")
+            }
+        } else {
+            let ok = SMLoginItemSetEnabled(
+                "me.melchor9000.iTunes-Scrobbler-Launcher" as CFString,
+                openAtLogin
+            )
+            log.debug("Changed open at login to \(openAtLogin) " + (ok ? "successfully" : "unsuccessfully"))
+        }
     }
 
     @objc func openAboutWindow() {
@@ -261,11 +289,12 @@ class MenuController: NSObject, NSMenuItemValidation {
             text = "▶️ \(text)"
         }
 
-        if metadata.canBeScrobbled {
-            statusItem?.image = NSImage(named: scrobbled ? statusBarActiveScrobbledIcon : statusBarActiveNotScrobbledIcon)
-        } else {
-            statusItem?.image = NSImage(named: statusBarInactiveIcon)
-        }
+        let iconName = metadata.canBeScrobbled
+            ? (scrobbled ? statusBarActiveScrobbledIcon : statusBarActiveNotScrobbledIcon)
+            : statusBarInactiveIcon
+        let icon = NSImage(named: iconName)
+        icon?.isTemplate = true
+        statusItem?.button?.image = icon
 
         statusItem?.menu!.item(withTag: inactiveTag)!.title = text
         statusItem?.menu!.item(withTag: scrobbledTag)!.isHidden = !scrobbled
@@ -275,7 +304,9 @@ class MenuController: NSObject, NSMenuItemValidation {
     internal func setInactiveState() {
         statusItem?.menu!.item(withTag: inactiveTag)!.title = NSLocalizedString("STATE_INACTIVE", comment: "Menu: iTunes is inactive")
         statusItem?.menu!.item(withTag: scrobbledTag)!.isHidden = true
-        statusItem?.image = NSImage(named: statusBarInactiveIcon)
+        let icon = NSImage(named: statusBarInactiveIcon)
+        icon?.isTemplate = true
+        statusItem?.button?.image = icon
         log.debug("Changing song state to inactive")
     }
 
