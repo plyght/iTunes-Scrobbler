@@ -150,8 +150,10 @@ class GithubUpdater {
     private var pendingInfo: (URL, URL)? = nil
     private let log = Logger(category: "GithubUpdater")
 
-    init() {
-        self.token = Tokens.githubToken
+    init?() {
+        let token = Tokens.githubToken
+        guard !token.isEmpty else { return nil }
+        self.token = token
         self.appVersion = Version(Bundle.main.infoDictionary!["CFBundleShortVersionString"]! as! String)
         self.log.info("App is in version \(self.appVersion.debugDescription)")
     }

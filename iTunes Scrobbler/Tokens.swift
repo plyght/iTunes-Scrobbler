@@ -16,16 +16,4 @@ internal class Tokens {
             return ""
         }
     }
-
-    static internal var lastfmApiKey: String {
-        get {
-            return ""
-        }
-    }
-
-    static internal var lastfmSecret: String {
-        get {
-            return ""
-        }
-    }
 }

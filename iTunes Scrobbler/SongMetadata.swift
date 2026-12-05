@@ -30,6 +30,17 @@ struct SongMetadata {
 
     init() {}
 
+    init(musicSnapshot: NSAppleEventDescriptor) {
+        trackTitle = emptyIsNil(musicSnapshot.atIndex(3)?.stringValue)
+        artistName = emptyIsNil(musicSnapshot.atIndex(4)?.stringValue)
+        albumName = emptyIsNil(musicSnapshot.atIndex(5)?.stringValue)
+        duration = musicSnapshot.atIndex(6)?.doubleValue
+        albumArtistName = emptyIsNil(musicSnapshot.atIndex(7)?.stringValue)
+        if let count = musicSnapshot.atIndex(8)?.int32Value {
+            playedCount = UInt(exactly: count)
+        }
+    }
+
     /// Creates an instance from a NSManagedObject from a cached scrobble.
     /// - Parameter managedObject: Cached scrobble.
     init(managedObject: NSManagedObject) {
@@ -37,7 +48,7 @@ struct SongMetadata {
         artistName = emptyIsNil(managedObject.value(forKey: "artist") as? String)
         albumArtistName = emptyIsNil(managedObject.value(forKey: "albumArtist") as? String)
         albumName = emptyIsNil(managedObject.value(forKey: "album") as? String)
-        duration = (managedObject.value(forKey: "duration") as! NSNumber).doubleValue
+        duration = (managedObject.value(forKey: "duration") as? NSNumber)?.doubleValue
         playedCount = (managedObject.value(forKey: "playedCount") as? NSNumber)?.uintValue
     }
 
@@ -57,7 +68,7 @@ struct SongMetadata {
     }
 
     var canBeScrobbled: Bool {
-        return trackTitle != nil && artistName != nil && duration != nil && duration! >= 30
+        return trackTitle != nil && artistName != nil && duration.map { $0.isFinite && $0 >= 30 } == true
     }
 
 }

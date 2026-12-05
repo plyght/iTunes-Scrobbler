@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		50434E8293F44CE894885068 = {isa = PBXBuildFile; fileRef = 50434E8293F44CE894885067; };
 		48109F12200640300098A0D8 /* ScrobblingsListViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48109F11200640300098A0D8 /* ScrobblingsListViewController.swift */; };
 		481312D2234E71D400D21C97 /* MusicService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 481312D1234E71D400D21C97 /* MusicService.swift */; };
 		481CA84720BB01640042CE99 /* Tokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 481CA84620BB01640042CE99 /* Tokens.swift */; };
@@ -58,6 +59,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		50434E8293F44CE894885069 = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = iTunes_Scrobbler_v2.xcdatamodel; sourceTree = "<group>"; };
+		50434E8293F44CE894885067 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenBrainz.swift; sourceTree = "<group>"; };
 		48109F11200640300098A0D8 /* ScrobblingsListViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrobblingsListViewController.swift; sourceTree = "<group>"; };
 		481312D1234E71D400D21C97 /* MusicService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicService.swift; sourceTree = "<group>"; };
 		481CA84620BB01640042CE99 /* Tokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tokens.swift; sourceTree = "<group>"; };
@@ -165,6 +168,7 @@
 				48277D2B20022953001F07E0 /* AppDelegate.swift */,
 				48277D43200231E8001F07E0 /* MenuController.swift */,
 				48B1656A20028F9A00C54E15 /* Lastfm.swift */,
+				50434E8293F44CE894885067,
 				4871046020077F7E00974EA1 /* DatabaseFacade.swift */,
 				48D6609C2095CB27004F0FD0 /* GithubUpdater.swift */,
 				481CA84620BB01640042CE99 /* Tokens.swift */,
@@ -328,6 +332,7 @@
 				48277D4620023999001F07E0 /* iTunesService.swift in Sources */,
 				48C2863921DFBE500044F711 /* Logger.swift in Sources */,
 				48B1656B20028F9A00C54E15 /* Lastfm.swift in Sources */,
+				50434E8293F44CE894885068,
 				48109F12200640300098A0D8 /* ScrobblingsListViewController.swift in Sources */,
 				4893B6E6216BDED70095A6F4 /* VibrantDarkView.swift in Sources */,
 				4871046320078E1700974EA1 /* WindowInFront.swift in Sources */,
@@ -496,8 +501,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "me.melchor9000.iTunes-Scrobbler";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
-				SWIFT_OBJC_BRIDGING_HEADER = "iTunes Scrobbler/iTunes_Scrobbler-BridgingHeader.h";
-				SWIFT_VERSION = 5.10;
+				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
 		};
@@ -520,8 +524,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "me.melchor9000.iTunes-Scrobbler";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
-				SWIFT_OBJC_BRIDGING_HEADER = "iTunes Scrobbler/iTunes_Scrobbler-BridgingHeader.h";
-				SWIFT_VERSION = 5.10;
+				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
 		};
@@ -543,7 +546,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.10;
+				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
 		};
@@ -565,7 +568,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.10;
+				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
 		};
@@ -606,8 +609,10 @@
 			isa = XCVersionGroup;
 			children = (
 				48277D3020022953001F07E0 /* iTunes_Scrobbler.xcdatamodel */,
+				50434E8293F44CE894885069,
 			);
-			currentVersion = 48277D3020022953001F07E0 /* iTunes_Scrobbler.xcdatamodel */;
+			/* iTunes_Scrobbler.xcdatamodel */
+			currentVersion = 50434E8293F44CE894885069;
 			path = iTunes_Scrobbler.xcdatamodeld;
 			sourceTree = "<group>";
 			versionGroupType = wrapper.xcdatamodel;

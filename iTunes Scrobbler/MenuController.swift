@@ -12,9 +12,9 @@ import ServiceManagement
 fileprivate class MenuItemBuilder {
     private let item: NSMenuItem
 
-    init(_ menu: NSMenu, _ key: String, comment: String) {
+    init(_ menu: NSMenu, _ key: String, fallback: String = "", comment: String) {
         self.item = menu.addItem(
-            withTitle: NSLocalizedString(key, comment: comment),
+            withTitle: NSLocalizedString(key, value: fallback, comment: comment),
             action: nil,
             keyEquivalent: ""
         )
@@ -34,8 +34,8 @@ fileprivate class MenuItemBuilder {
     }
 
     @discardableResult
-    func setTooltip(_ key: String, comment: String) -> MenuItemBuilder {
-        item.toolTip = NSLocalizedString(key, comment: comment)
+    func setTooltip(_ title: String) -> MenuItemBuilder {
+        item.toolTip = title
         return self
     }
 }
@@ -49,6 +49,14 @@ class MenuController: NSObject, NSMenuItemValidation {
     private let scrobbledTag = 2
     private let loggedInTag = 3
     private let cacheTag = 4
+    private let connectTag = 5
+    private let disconnectTag = 6
+    private let sendQueueTag = 7
+    private let viewQueueTag = 8
+    private let sendingPreferenceTag = 9
+    private let deliveryStatusTag = 10
+    private let retryDeliveryTag = 11
+    private let verifyEmailTag = 12
 
     private var statusItem: NSStatusItem?
     private var cachedScrobblings: Int = 0
@@ -56,7 +64,9 @@ class MenuController: NSObject, NSMenuItemValidation {
     private let log = Logger(category: "MenuController")
 
     internal var loggedIn = false
-    internal var loggingIn = false
+    private var loggingIn = false {
+        didSet { updateAccountItems() }
+    }
     internal var mustScrobble = true
     internal var openAtLogin = false
     internal var autoUpdate: Bool? = nil
@@ -77,26 +87,35 @@ class MenuController: NSObject, NSMenuItemValidation {
         MenuItemBuilder(statusMenu, "LOGGED_IN", comment: "Menu: When logged in")
             .setTag(loggedInTag)
             .setAction(#selector(MenuController.openUserProfile), target: self)
-            .setTooltip("LOGGED_IN_TOOLTIP", comment: "Menu tooltip: Shows that when clicked, will open his Last.FM profile")
-        MenuItemBuilder(statusMenu, "END_LOG_IN", comment: "Menu: To end the authentication process")
-            .setAction(#selector(MenuController.endLogIn), target: self)
-        MenuItemBuilder(statusMenu, "CANCEL_LOG_IN", comment: "Menu: To end the authentication process by cancelling")
-            .setAction(#selector(MenuController.cancelLogIn), target: self)
-        MenuItemBuilder(statusMenu, "NOT_LOGGED_IN", comment: "Menu: Log in")
+            .setTooltip(NSLocalizedString("Open your ListenBrainz profile", comment: ""))
+        MenuItemBuilder(statusMenu, "LISTENBRAINZ_CONNECT", fallback: "Connect ListenBrainz…", comment: "")
+            .setTag(connectTag)
             .setAction(#selector(MenuController.logIn), target: self)
-        MenuItemBuilder(statusMenu, "LOG_OUT", comment: "Menu: Log out")
+        MenuItemBuilder(statusMenu, "LISTENBRAINZ_DISCONNECT", fallback: "Disconnect ListenBrainz", comment: "")
+            .setTag(disconnectTag)
             .setAction(#selector(MenuController.logOut), target: self)
         statusMenu.addItem(NSMenuItem.separator())
 
         MenuItemBuilder(statusMenu, "IN_CACHE", comment: "Menu: Scrobblings to be scrobbled")
             .setTag(cacheTag)
-        MenuItemBuilder(statusMenu, "SCROBBLE_NOW", comment: "Menu: Scrobble now button")
+        MenuItemBuilder(statusMenu, "", comment: "")
+            .setTag(deliveryStatusTag)
+        MenuItemBuilder(statusMenu, "LISTENBRAINZ_VERIFY_EMAIL", fallback: "Open MetaBrainz Profile", comment: "")
+            .setTag(verifyEmailTag)
+            .setAction(#selector(MenuController.openMetaBrainzProfile), target: self)
+        MenuItemBuilder(statusMenu, "LISTENBRAINZ_RETRY", fallback: "Retry ListenBrainz", comment: "")
+            .setTag(retryDeliveryTag)
+            .setAction(#selector(MenuController.retryListenBrainz), target: self)
+        MenuItemBuilder(statusMenu, "LISTENBRAINZ_SEND_QUEUE", fallback: "Send Queued Listens…", comment: "")
+            .setTag(sendQueueTag)
             .setAction(#selector(MenuController.scrobbleNow), target: self)
         MenuItemBuilder(statusMenu, "SEE_SCROBBLINGS", comment: "Menu: Show cached scrobblings")
+            .setTag(viewQueueTag)
             .setAction(#selector(MenuController.showCachedScrobblings), target: self)
         statusMenu.addItem(NSMenuItem.separator())
 
         MenuItemBuilder(statusMenu, "SEND_SCROBBLE_STATUS", comment: "Menu: Enables/Disables scrobblings sending (toggle)")
+            .setTag(sendingPreferenceTag)
             .setAction(#selector(MenuController.changeSendScrobbleStatus), target: self)
         MenuItemBuilder(statusMenu, "RUN_AT_LOGIN", comment: "Menu: Run at login toggle")
             .setAction(#selector(MenuController.changeRunAtLogin), target: self)
@@ -114,11 +133,14 @@ class MenuController: NSObject, NSMenuItemValidation {
             button.image = NSImage(named: statusBarInactiveIcon)
             button.image?.isTemplate = true
             button.imageScaling = .scaleProportionallyDown
+            button.setAccessibilityLabel("iTunes Scrobbler")
         }
         statusItem!.menu = statusMenu
         statusItem!.behavior = [.removalAllowed]
 
         statusItem!.menu!.item(withTag: scrobbledTag)!.isHidden = true
+        updateDeliveryStatus(nil)
+        updateScrobbleCacheCount(cachedScrobblings)
 
         DispatchQueue.main.async {
             self.mustScrobble = DBFacade.shared.sendScrobbles
@@ -129,78 +151,92 @@ class MenuController: NSObject, NSMenuItemValidation {
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(MenuController.changeRunAtLogin) {
             menuItem.state = openAtLogin ? .on : .off
-        } else if menuItem.action == #selector(MenuController.logOut) {
-            menuItem.isHidden = !loggedIn || loggingIn
         } else if menuItem.action == #selector(MenuController.logIn) {
-            menuItem.isHidden = loggedIn || loggingIn
-        } else if menuItem.action == #selector(MenuController.endLogIn) {
-            menuItem.isHidden = !loggingIn
-        } else if menuItem.action == #selector(MenuController.cancelLogIn) {
-            menuItem.isHidden = !loggingIn
-        } else if menuItem.action == #selector(MenuController.scrobbleNow) {
-            menuItem.isHidden = !loggedIn || loggingIn || cachedScrobblings == 0
-        } else if menuItem.action == #selector(MenuController.showCachedScrobblings) {
-            menuItem.isHidden = !loggedIn || loggingIn || cachedScrobblings == 0
+            return !loggingIn
         } else if menuItem.action == #selector(MenuController.changeSendScrobbleStatus) {
-            menuItem.isHidden = !loggedIn || loggingIn
             menuItem.state = mustScrobble ? .on : .off
         } else if menuItem.action == #selector(MenuController.changeAutoUpdate) {
             menuItem.isHidden = autoUpdate == nil
             menuItem.state = autoUpdate != nil && autoUpdate! ? .on : .off
-        } else if menuItem.action == #selector(MenuController.openUserProfile) {
-            menuItem.isHidden = !loggedIn || loggingIn
         }
         return true
     }
 
     @objc func logIn() {
+        guard !loggingIn, !loggedIn else { return }
         let app = NSApp.delegate! as! AppDelegate
         let alert = NSAlert()
-        alert.messageText = NSLocalizedString("LOG_IN_MESSAGE_TEXT", comment: "Alert: Message text when logging in")
-        alert.alertStyle = .informational
-        alert.runModal()
-        app.lastfm.startAutentication()
-        loggingIn = true
-        log.debug("Start log in process")
-    }
+        alert.messageText = NSLocalizedString("Connect ListenBrainz", comment: "")
+        alert.informativeText = NSLocalizedString(
+            "Copy the user token from your ListenBrainz settings and paste it below. Your submitted listening history is public.",
+            comment: ""
+        )
+        alert.addButton(withTitle: NSLocalizedString("Connect", comment: ""))
+        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
 
-    @objc func endLogIn() {
-        loggingIn = false
-        let app = NSApp.delegate! as! AppDelegate
-        log.debug("Received end of log in process, checking for user token...")
-        app.lastfm.endAuthentication { (token, username) in
-            if let token = token {
-                do {
-                    app.account = try DBFacade.shared.addAccount(username!, token)
-                    self.setLoggedInState(username!)
-                    self.log.debug("Token received, stored in DB")
-                } catch let error as NSError {
-                    self.setLoggedOutState()
-                    self.log.error("Could not save user in DB \(error), \(error.userInfo)")
-                }
-            } else {
-                self.log.debug("Token is nil, an error has occurred")
-                self.setLoggedOutState()
+        let tokenField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        tokenField.placeholderString = NSLocalizedString("ListenBrainz user token", comment: "")
+        tokenField.setAccessibilityLabel(tokenField.placeholderString)
+        let settings = NSButton(
+            title: NSLocalizedString("Open ListenBrainz Settings", comment: ""),
+            target: self,
+            action: #selector(openListenBrainzSettings)
+        )
+        let accessory = NSStackView(views: [tokenField, settings])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 8
+        tokenField.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        accessory.frame.size = accessory.fittingSize
+        alert.accessoryView = accessory
+        alert.layout()
+        alert.window.initialFirstResponder = tokenField
+        NSApp.activate()
+
+        while alert.runModal() == .alertFirstButtonReturn {
+            let token = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else {
                 let alert = NSAlert()
-                alert.messageText = NSLocalizedString("LOG_IN_ERROR_MESSAGE_TEXT", comment: "Alert: Message text when logging in but occurred an error")
-                alert.alertStyle = .critical
+                alert.messageText = NSLocalizedString("Paste your ListenBrainz user token", comment: "")
+                alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
                 alert.runModal()
+                continue
             }
+            tokenField.stringValue = ""
+            loggingIn = true
+            updateAccountItems()
+            app.connectListenBrainz(token: token) { [weak self] result in
+                guard let self else { return }
+                self.loggingIn = false
+                self.updateAccountItems()
+                if case .failure(let error) = result {
+                    let alert = NSAlert()
+                    alert.messageText = NSLocalizedString("Couldn’t connect to ListenBrainz", comment: "")
+                    alert.informativeText = error.localizedDescription
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+                    NSApp.activate()
+                    alert.runModal()
+                }
+            }
+            return
         }
     }
 
-    @objc func cancelLogIn() {
-        loggingIn = false
-        log.debug("User has cancelled log in process")
+    @objc private func openListenBrainzSettings() {
+        NSWorkspace.shared.open(URL(string: "https://listenbrainz.org/settings/")!)
     }
 
     @objc func logOut() {
-        loggedIn = false
-        let app = NSApp.delegate! as! AppDelegate
-        app.lastfm.token = nil
-        try! DBFacade.shared.deleteAccount(app.account!)
-        app.account = nil
-        log.debug("Account has been removed (log out)")
+        (NSApp.delegate! as! AppDelegate).disconnectListenBrainz()
+    }
+
+    @objc private func openMetaBrainzProfile() {
+        NSWorkspace.shared.open(URL(string: "https://metabrainz.org/profile")!)
+    }
+
+    @objc private func retryListenBrainz() {
+        (NSApp.delegate as? AppDelegate)?.retryListenBrainz()
     }
 
     @objc func scrobbleNow() {
@@ -216,6 +252,7 @@ class MenuController: NSObject, NSMenuItemValidation {
     @objc func changeSendScrobbleStatus() {
         mustScrobble = !mustScrobble
         DBFacade.shared.sendScrobbles = mustScrobble
+        (NSApp.delegate! as! AppDelegate).sendingPreferenceChanged()
         log.debug("User changed 'send scrobble' status to \(mustScrobble)")
     }
 
@@ -272,7 +309,8 @@ class MenuController: NSObject, NSMenuItemValidation {
 
     @objc func openUserProfile() {
         if let username = self.username {
-            NSWorkspace.shared.open(URL(string: "https://www.last.fm/user/\(username)")!)
+            let profile = URL(string: "https://listenbrainz.org/user/")!.appending(component: username)
+            NSWorkspace.shared.open(profile)
             log.debug("User pressed in its username, profile page is opening...")
         }
     }
@@ -283,11 +321,9 @@ class MenuController: NSObject, NSMenuItemValidation {
             text += " - " + artist
         }
 
-        if paused {
-            text = "⏸ \(text)"
-        } else {
-            text = "▶️ \(text)"
-        }
+        let playbackState = paused
+            ? NSLocalizedString("Paused", comment: "")
+            : NSLocalizedString("Playing", comment: "")
 
         let iconName = metadata.canBeScrobbled
             ? (scrobbled ? statusBarActiveScrobbledIcon : statusBarActiveNotScrobbledIcon)
@@ -296,30 +332,49 @@ class MenuController: NSObject, NSMenuItemValidation {
         icon?.isTemplate = true
         statusItem?.button?.image = icon
 
-        statusItem?.menu!.item(withTag: inactiveTag)!.title = text
+        if let playbackItem = statusItem?.menu?.item(withTag: inactiveTag) {
+            playbackItem.title = text
+            playbackItem.toolTip = "\(playbackState): \(text)"
+            playbackItem.image = NSImage(
+                systemSymbolName: paused ? "pause.fill" : "play.fill",
+                accessibilityDescription: playbackState
+            )
+            if #available(macOS 27.0, *) {
+                playbackItem.preferredImageVisibility = .visible
+            }
+        }
+        statusItem?.button?.toolTip = "\(playbackState): \(text)"
+        statusItem?.button?.setAccessibilityLabel("iTunes Scrobbler, \(playbackState): \(text)")
         statusItem?.menu!.item(withTag: scrobbledTag)!.isHidden = !scrobbled
         log.debug("Changing song state to \"\(text)\" - Scrobbled? \(scrobbled)")
     }
 
     internal func setInactiveState() {
-        statusItem?.menu!.item(withTag: inactiveTag)!.title = NSLocalizedString("STATE_INACTIVE", comment: "Menu: iTunes is inactive")
+        if let playbackItem = statusItem?.menu?.item(withTag: inactiveTag) {
+            playbackItem.title = NSLocalizedString("STATE_INACTIVE", comment: "Menu: iTunes is inactive")
+            playbackItem.toolTip = nil
+            playbackItem.image = nil
+        }
         statusItem?.menu!.item(withTag: scrobbledTag)!.isHidden = true
         let icon = NSImage(named: statusBarInactiveIcon)
         icon?.isTemplate = true
         statusItem?.button?.image = icon
+        statusItem?.button?.toolTip = nil
+        statusItem?.button?.setAccessibilityLabel("iTunes Scrobbler")
         log.debug("Changing song state to inactive")
     }
 
     internal func setLoggedOutState() {
+        username = nil
         loggedIn = false
-        statusItem?.menu!.item(withTag: loggedInTag)!.isHidden = true
+        updateAccountItems()
     }
 
     internal func setLoggedInState(_ username: String) {
         self.username = username
         loggedIn = true
-        statusItem?.menu!.item(withTag: loggedInTag)!.isHidden = false
         statusItem?.menu!.item(withTag: loggedInTag)!.title = NSLocalizedString("LOGGED_IN", comment: "") + username
+        updateAccountItems()
     }
 
     internal func showIfNeeded() {
@@ -331,7 +386,29 @@ class MenuController: NSObject, NSMenuItemValidation {
     internal func updateScrobbleCacheCount(_ count: Int) {
         cachedScrobblings = count
         statusItem?.menu!.item(withTag: cacheTag)!.title = NSLocalizedString("IN_CACHE", comment: "Menu: Scrobblings to be scrobbled") + String(count)
+        updateAccountItems()
         log.debug("Changing scrobble cache count to \(count)")
+    }
+
+    internal func updateDeliveryStatus(_ text: String?, canRetry: Bool = false, needsVerifiedEmail: Bool = false) {
+        let item = statusItem?.menu?.item(withTag: deliveryStatusTag)
+        item?.title = text ?? ""
+        item?.isHidden = text == nil
+        statusItem?.menu?.item(withTag: retryDeliveryTag)?.isHidden = !canRetry
+        statusItem?.menu?.item(withTag: verifyEmailTag)?.isHidden = !needsVerifiedEmail
+    }
+
+    private func updateAccountItems() {
+        guard let menu = statusItem?.menu else { return }
+        menu.item(withTag: loggedInTag)?.isHidden = !loggedIn
+        menu.item(withTag: connectTag)?.isHidden = loggedIn
+        menu.item(withTag: connectTag)?.title = loggingIn
+            ? NSLocalizedString("Connecting to ListenBrainz…", comment: "")
+            : NSLocalizedString("LISTENBRAINZ_CONNECT", value: "Connect ListenBrainz…", comment: "")
+        menu.item(withTag: disconnectTag)?.isHidden = !loggedIn
+        menu.item(withTag: sendQueueTag)?.isHidden = !loggedIn || cachedScrobblings == 0
+        menu.item(withTag: viewQueueTag)?.isHidden = cachedScrobblings == 0
+        menu.item(withTag: sendingPreferenceTag)?.isHidden = !loggedIn
     }
 
 }

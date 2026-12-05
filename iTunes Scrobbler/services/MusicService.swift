@@ -25,34 +25,14 @@ final class MusicService: Service {
     /// One combined script that returns everything we need in a single
     /// Apple Event round-trip. Much cheaper than calling three scripts.
     private let snapshotScript = AppleScript("""
-on getOrNull(value)
-    if value is "" or value is 0 then
-        return "null"
-    else if class of value is text then
-        return quote & value & quote
-    else
-        return value
-    end if
-end getOrNull
-
 tell application "Music"
-    if it is running then
-        set s to player state as text
-        if s is "stopped" then
-            "state: \\"stopped\\""
-        else
-            "state: " & quote & s & quote & "
-position: " & (player position as text) & "
-name: " & my getOrNull(name of current track) & "
-artist: " & my getOrNull(artist of current track) & "
-album: " & my getOrNull(album of current track) & "
-duration: " & (duration of current track as text) & "
-albumArtist: " & my getOrNull(album artist of current track) & "
-playedCount: " & my getOrNull(played count of current track)
-        end if
-    else
-        "state: \\"not_running\\""
-    end if
+    if it is not running then return {"not_running"}
+    set playbackState to player state as text
+    if playbackState is "stopped" then return {playbackState}
+    set positionSeconds to player position
+    tell current track
+        return {playbackState, positionSeconds, name, artist, album, duration, album artist, played count}
+    end tell
 end tell
 """)
 
@@ -64,35 +44,13 @@ end tell
 
     var delegate: ServiceDelegate?
 
-    private var state = ServiceState.inactive {
-        didSet {
-            guard oldValue != state else { return }
-            log.debug("Player State is now: \(state)")
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.delegate?.serviceStateChanged(
-                    self.state,
-                    self.state == .inactive ? nil : self.metadata,
-                    self.scrobbled
-                )
-            }
-        }
-    }
-
-    private var metadata: SongMetadata = SongMetadata() {
-        didSet {
-            timeStartPlayingSong = Date()
-            log.debug("Player metadata is now: \(metadata) [\(timeStartPlayingSong!)]")
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.delegate?.serviceSongChanged(self.metadata)
-            }
-        }
-    }
-
-    private var timeStartPlayingSong: Date? = nil
+    private var state = ServiceState.inactive
+    private var metadata = SongMetadata()
+    private var timeStartPlayingSong: Date?
     private var scrobbled = false
     private var pendingScrobbleWorkItem: DispatchWorkItem?
+    private var refreshPending = false
+    private var reportedPermissionDenied = false
 
     var name: String { "Music" }
 
@@ -126,9 +84,15 @@ end tell
     // MARK: - Notifications
 
     @objc private func playerStateChanged(_ notification: Notification) {
-        let playerState = notification.userInfo?["Player State"] as? String ?? "Stopped"
-        log.debug("Music status changed received: \(playerState)")
-        refreshSnapshot()
+        scriptQueue.async { [weak self] in
+            guard let self, !self.refreshPending else { return }
+            self.refreshPending = true
+            self.scriptQueue.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+                guard let self else { return }
+                self.refreshPending = false
+                self.readSnapshot()
+            }
+        }
     }
 
     @objc private func musicAppActivityChanged(_ notification: Notification) {
@@ -149,46 +113,72 @@ end tell
     // MARK: - Core refresh
 
     private func refreshSnapshot() {
-        scriptQueue.async { [weak self] in
-            guard let self = self else { return }
-            do {
-                let result = try self.snapshotScript.run()
-                self.process(snapshot: result)
-            } catch let e as AppleScriptError {
-                self.log.error("Snapshot script failed: \(e.message)")
-            } catch {
-                self.log.error("Snapshot script failed: \(error)")
+        scriptQueue.async { [weak self] in self?.readSnapshot() }
+    }
+
+    private func readSnapshot() {
+        do {
+            let result = try snapshotScript.runEvent()
+            reportedPermissionDenied = false
+            process(snapshot: result)
+        } catch let error as AppleScriptError {
+            log.error("Snapshot script failed: \(error.message)")
+            if error.number == -1743 && !reportedPermissionDenied {
+                reportedPermissionDenied = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.delegate?.permissionCheckFailed(self, .Denied)
+                }
             }
+        } catch {
+            log.error("Snapshot script failed: \(error.localizedDescription)")
         }
     }
 
-    private func process(snapshot: [String: Any]) {
-        let s = (snapshot["state"] as? String) ?? "not_running"
-
-        switch s {
-        case "not_running", "stopped":
-            cancelPendingScrobbleCheck()
-            state = .inactive
-            return
-        default:
-            break
+    private func process(snapshot: NSAppleEventDescriptor) {
+        let nextState: ServiceState
+        switch snapshot.atIndex(1)?.stringValue {
+        case "playing": nextState = .playing
+        case "paused": nextState = .paused
+        default: nextState = .inactive
         }
 
-        let currentSong = SongMetadata(snapshot)
-        if currentSong != metadata {
+        let previousState = state
+        state = nextState
+        if nextState == .inactive {
+            cancelPendingScrobbleCheck()
+            timeStartPlayingSong = nil
+            scrobbled = false
+            if previousState != .inactive { notifyState(.inactive, metadata: nil) }
+            return
+        }
+
+        let currentSong = SongMetadata(musicSnapshot: snapshot)
+        let position = snapshot.atIndex(2)?.doubleValue ?? 0
+        let songChanged = timeStartPlayingSong == nil || currentSong != metadata
+        if songChanged {
             metadata = currentSong
+            timeStartPlayingSong = Date().addingTimeInterval(position.isFinite ? -max(0, position) : 0)
             scrobbled = false
         }
 
-        switch s {
-        case "paused":
+        if previousState != nextState || (songChanged && nextState == .paused) {
+            notifyState(nextState, metadata: currentSong)
+        } else if songChanged {
+            DispatchQueue.main.async { [weak self] in self?.delegate?.serviceSongChanged(currentSong) }
+        }
+
+        if nextState == .playing {
+            scheduleScrobbleCheck(position: position.isFinite ? max(0, position) : 0)
+        } else {
             cancelPendingScrobbleCheck()
-            state = .paused
-        case "playing":
-            state = .playing
-            scheduleScrobbleCheck(position: snapshot["position"] as? Double ?? 0.0)
-        default:
-            state = .paused
+        }
+    }
+
+    private func notifyState(_ state: ServiceState, metadata: SongMetadata?) {
+        let wasScrobbled = scrobbled
+        DispatchQueue.main.async { [weak self] in
+            self?.delegate?.serviceStateChanged(state, metadata, wasScrobbled)
         }
     }
 
@@ -207,10 +197,8 @@ end tell
         if position >= scrobbleTime {
             scrobbled = true
             if let start = timeStartPlayingSong {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self else { return }
-                    self.delegate?.serviceScrobbleTime(self.metadata, start)
-                }
+                let song = metadata
+                DispatchQueue.main.async { [weak self] in self?.delegate?.serviceScrobbleTime(song, start) }
             }
             return
         }
@@ -219,10 +207,10 @@ end tell
         log.debug("Scheduling scrobble check in \(delayMs)ms")
 
         let work = DispatchWorkItem { [weak self] in
-            self?.refreshSnapshot()
+            self?.readSnapshot()
         }
         pendingScrobbleWorkItem = work
-        DispatchQueue.main.asyncAfter(
+        scriptQueue.asyncAfter(
             deadline: .now() + .milliseconds(delayMs),
             execute: work
         )

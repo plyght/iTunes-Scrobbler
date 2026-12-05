@@ -7,6 +7,7 @@
 //
 
 import Cocoa
+import Security
 
 /**
  Simplifies the accesses to the database through a shared instance.
@@ -18,7 +19,7 @@ class DBFacade {
 
     private let context: NSManagedObjectContext
 
-    private init(context: NSManagedObjectContext) {
+    init(context: NSManagedObjectContext) {
         self.context = context
     }
 
@@ -76,8 +77,13 @@ class DBFacade {
 
     /// Removes a batch of scrobbles.
     internal func removeScrobbles(_ objects: [NSManagedObject]) throws {
-        objects.forEach { context.delete($0) }
-        try context.save()
+        objects.filter { !$0.isDeleted && $0.managedObjectContext == context }.forEach { context.delete($0) }
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     /// Saves the scrobble into the cache.
@@ -94,7 +100,37 @@ class DBFacade {
         scrobbling.setValue(time, forKey: "timestamp")
         scrobbling.setValue(metadata.trackTitle, forKey: "track")
         scrobbling.setValue(metadata.playedCount, forKey: "playedCount")
-        try context.save()
+        scrobbling.setValue(true, forKey: "listenBrainzEligible")
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    private static let validListen = NSPredicate(
+        format: "timestamp >= %@ AND artist != nil AND artist != '' AND track != nil AND track != ''",
+        Date(timeIntervalSince1970: 1_033_430_400) as NSDate
+    )
+
+    internal func getListensForDelivery(includeHeld: Bool, limit: Int) throws -> [NSManagedObject] {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "Scrobble")
+        request.fetchLimit = limit
+        request.sortDescriptors = [NSSortDescriptor(key: "timestamp", ascending: true)]
+        request.predicate = includeHeld ? Self.validListen :
+            NSCompoundPredicate(andPredicateWithSubpredicates: [
+                Self.validListen, NSPredicate(format: "listenBrainzEligible == YES")
+            ])
+        return try context.fetch(request)
+    }
+
+    internal func countHeldListens() throws -> Int {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "Scrobble")
+        request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            Self.validListen, NSPredicate(format: "listenBrainzEligible == NO")
+        ])
+        return try context.count(for: request)
     }
 
     /// Gets the last scrobble in cache, if there's one.
@@ -181,4 +217,49 @@ class DBFacade {
         }
     }
 
+}
+
+struct ListenBrainzAccount: Codable {
+    let username: String
+    let token: String
+
+    private static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "me.melchor9000.iTunes-Scrobbler.ListenBrainz",
+        kSecAttrAccount as String: "ListenBrainz"
+    ]
+
+    static func load() throws -> ListenBrainzAccount? {
+        var query = Self.query
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        guard let data = result as? Data else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode)) }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save() throws {
+        let data = try JSONEncoder().encode(self)
+        let values = [kSecValueData as String: data]
+        let status = SecItemUpdate(Self.query as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            var attributes = Self.query
+            attributes[kSecValueData as String] = data
+            try Self.check(SecItemAdd(attributes as CFDictionary, nil))
+        } else {
+            try Self.check(status)
+        }
+    }
+
+    static func remove() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
+    }
+
+    private static func check(_ status: OSStatus) throws {
+        if status != errSecSuccess { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
 }

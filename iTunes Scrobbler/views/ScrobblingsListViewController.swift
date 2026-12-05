@@ -25,13 +25,13 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
 
         table.usesAutomaticRowHeights = true
 
-        DistributedNotificationCenter.default().addObserver(
+        NotificationCenter.default.addObserver(
             self,
             selector: #selector(ScrobblingsListViewController.addedScrobbling),
             name: AppDelegate.addedScrobbling,
             object: nil
         )
-        DistributedNotificationCenter.default().addObserver(
+        NotificationCenter.default.addObserver(
             self,
             selector: #selector(ScrobblingsListViewController.scrobbled),
             name: AppDelegate.sentScrobblings,
@@ -40,12 +40,12 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
     }
 
     override func viewWillDisappear() {
-        DistributedNotificationCenter.default().removeObserver(
+        NotificationCenter.default.removeObserver(
             self,
             name: AppDelegate.addedScrobbling,
             object: nil
         )
-        DistributedNotificationCenter.default().removeObserver(
+        NotificationCenter.default.removeObserver(
             self,
             name: AppDelegate.sentScrobblings,
             object: nil
@@ -57,8 +57,7 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
     }
 
     @objc func addedScrobbling(_ notification: Notification) {
-        self.list.append(DBFacade.shared.getLastScrobble()!)
-        table.reloadData()
+        loadData()
     }
 
     @objc func scrobbled(_ notification: Notification) {
@@ -66,7 +65,7 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
     }
 
     private func loadData() {
-        self.list = DBFacade.shared.getScrobbles()!
+        self.list = DBFacade.shared.getScrobbles() ?? []
         table.reloadData()
     }
 
@@ -78,15 +77,19 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
         let view = tableView.makeView(withIdentifier: NSUserInterfaceItemIdentifier(rawValue: "MainCell"), owner: self) as! ScrobblingListItemView
         let item = list[row]
 
-        view.trackAndArtistLabel.stringValue = "\(item.value(forKey: "track")! as! String) - \(item.value(forKey: "artist")! as! String)"
+        let track = item.value(forKey: "track") as? String ?? "Unknown track"
+        let artist = item.value(forKey: "artist") as? String ?? "Unknown artist"
+        view.trackAndArtistLabel.stringValue = "\(track) - \(artist)"
         if let album = item.value(forKey: "album") as? String {
             view.albumLabel.stringValue = album
         } else {
             view.albumLabel.stringValue = ""
         }
 
-        let date = item.value(forKey: "timestamp") as! Date
-        view.whenLabel.stringValue = DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .short)
+        let date = item.value(forKey: "timestamp") as? Date
+        view.whenLabel.stringValue = date.map {
+            DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .short)
+        } ?? ""
 
         return view
     }
@@ -106,15 +109,15 @@ class ScrobblingsListViewController: NSViewController, NSTableViewDelegate, NSTa
     }
 
     private func remove(row: Int) {
-        table.removeRows(at: IndexSet(integer: row), withAnimation: .effectFade)
-        try! DBFacade.shared.removeScrobbles([list[row]])
-        list.remove(at: row)
-        DistributedNotificationCenter.default().postNotificationName(
-            ScrobblingsListViewController.deletedScrobbling,
-            object: nil,
-            userInfo: nil,
-            options: .deliverImmediately
-        )
+        guard list.indices.contains(row) else { return }
+        do {
+            try DBFacade.shared.removeScrobbles([list[row]])
+            list.remove(at: row)
+            table.removeRows(at: IndexSet(integer: row), withAnimation: .effectFade)
+            NotificationCenter.default.post(name: ScrobblingsListViewController.deletedScrobbling, object: nil)
+        } catch {
+            NSApp.presentError(error)
+        }
     }
 
 }

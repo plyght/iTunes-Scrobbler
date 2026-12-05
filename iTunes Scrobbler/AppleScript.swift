@@ -10,6 +10,7 @@ import Foundation
 
 struct AppleScriptError: Error {
     let message: String
+    var number: Int? = nil
 }
 
 class AppleScript {
@@ -22,12 +23,19 @@ class AppleScript {
         self.script = NSAppleScript(source: code)!
     }
 
-    func run() throws -> [String: Any] {
-        var errors: NSDictionary? = nil
-        let res = script.executeAndReturnError(&errors)
-        if let errors = errors {
-            throw AppleScriptError(message: errors.value(forKey: "NSAppleScriptErrorMessage") as! String)
+    func runEvent() throws -> NSAppleEventDescriptor {
+        var errors: NSDictionary?
+        let result = script.executeAndReturnError(&errors)
+        if let errors {
+            let message = errors[NSAppleScript.errorMessage] as? String ?? "Unknown AppleScript error"
+            let number = (errors[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+            throw AppleScriptError(message: message, number: number)
         }
+        return result
+    }
+
+    func run() throws -> [String: Any] {
+        let res = try runEvent()
 
         return res.stringValue!
             .split(separator: "\n")

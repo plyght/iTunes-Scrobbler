@@ -16,8 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWin
 
     internal var service: Service
     internal let menu = MenuController()
-    internal var account: NSManagedObject?
-    internal let lastfm: Lastfm
+    private var account: ListenBrainzAccount?
+    private let listenBrainz = ListenBrainz()
     internal let storyboard: NSStoryboard
     internal let updater: GithubUpdater?
     internal var aboutWindow: NSWindowController?
@@ -27,7 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWin
 
     override init() {
         self.storyboard = NSStoryboard(name: "Main", bundle: nil)
-        self.lastfm = Lastfm()
         self.updater = GithubUpdater()
 
         // Deployment target is macOS 26 – `Music.app` is the only
@@ -49,18 +48,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWin
             zip(e.callStackSymbols, e.callStackReturnAddresses).forEach() { log.fatal(" - [\($0.1)] \($0.0)") }
         }
 
-        if let account = DBFacade.shared.getAccount() {
-            self.account = account.2
-            menu.setLoggedInState(account.0)
-            lastfm.token = account.1
-        } else {
-            menu.setLoggedOutState()
+        menu.setLoggedOutState()
+        do {
+            account = try ListenBrainzAccount.load()
+            if let account {
+                menu.setLoggedInState(account.username)
+                scrobbleNow()
+            }
+        } catch {
+            menu.updateDeliveryStatus("Could not read the ListenBrainz token from Keychain")
         }
         updateScrobbleCacheCount()
 
         service.start()
 
-        DistributedNotificationCenter.default().addObserver(
+        NotificationCenter.default.addObserver(
             self,
             selector: #selector(AppDelegate.deletedRowInTable),
             name: ScrobblingsListViewController.deletedScrobbling,
@@ -165,33 +167,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWin
 
     // MARK: - Service Delegate
 
+    private var currentPlayback: SongMetadata?
+
     func serviceStateChanged(_ state: ServiceState, _ metadata: SongMetadata?, _ scrobbled: Bool) {
-        if state == .inactive {
+        switch state {
+        case .inactive:
             menu.setInactiveState()
-            scrobbleNow()
-        } else if state == .playing {
-            if let metadata = metadata {
-                menu.setSongState(metadata, scrobbled: scrobbled)
-            }
-        } else if state == .paused {
-            if let metadata = metadata {
-                menu.setSongState(metadata, scrobbled: scrobbled, paused: true)
-            }
+            setCurrentPlayback(nil)
+        case .playing:
+            if let metadata { menu.setSongState(metadata, scrobbled: scrobbled) }
+            setCurrentPlayback(metadata)
+        case .paused:
+            if let metadata { menu.setSongState(metadata, scrobbled: scrobbled, paused: true) }
+            setCurrentPlayback(nil)
         }
     }
 
     func serviceSongChanged(_ metadata: SongMetadata) {
         menu.setSongState(metadata, scrobbled: false)
-        if menu.loggedIn && DBFacade.shared.sendScrobbles {
-            lastfm.updateNowPlaying(metadata) { (corrections, statusCode) in
-                if (statusCode != 200) {
-                    self.log.warning("Could not update the now playing! \(statusCode) \(corrections["message"] ?? "<no msg>")")
-                    self.manageErrorResponse(corrections, statusCode)
-                } else {
-                    self.scrobbleNow()
-                    self.errorShown = false
-                }
-            }
+        setCurrentPlayback(metadata)
+    }
+
+    private func setCurrentPlayback(_ metadata: SongMetadata?) {
+        if let metadata, let currentPlayback, metadata == currentPlayback { return }
+        if metadata == nil && currentPlayback == nil { return }
+        currentPlayback = metadata
+        if account != nil && (DBFacade.shared.sendScrobbles || didPublishPlayback) {
+            playbackNeedsUpdate = true
+            deliver()
         }
     }
 
@@ -219,13 +222,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWin
 
             do {
                 try DBFacade.shared.saveScrobble(metadata, time: time)
-                DistributedNotificationCenter.default().postNotificationName(
-                    AppDelegate.addedScrobbling,
-                    object: nil,
-                    userInfo: nil,
-                    options: .deliverImmediately
-                )
+                NotificationCenter.default.post(name: AppDelegate.addedScrobbling, object: nil)
                 DBFacade.shared.lastScrobble = (time, metadata.hash)
+                scrobbleNow()
             } catch let error as NSError {
                 log.error("Could not save scrobbling in cache \(error), \(error.userInfo)")
                 NSApplication.shared.presentError(error)
@@ -236,87 +235,266 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ServiceDelegate, NSWin
         }
     }
 
-    func scrobbleNow(_ force: Bool = false) {
-        if account != nil && (DBFacade.shared.sendScrobbles || force) {
-            log.info("Sending scrobbles in cache...")
-            if let scrobbles = DBFacade.shared.getScrobbles(limit: 50) {
-                if scrobbles.count == 0 {
-                    return
-                }
+    private var queueRequested = false
+    private var manualFlush = false
+    private var includeHeldListens = false
+    private var playbackNeedsUpdate = false
+    private var didPublishPlayback = false
+    private var deliveryBusy = false
+    private var pausedForAuthentication = false
+    private var deliveryBlocked = false
+    private var deliveryTimer: DispatchWorkItem?
+    private var nextRequestTime = DispatchTime.now()
+    private var failures = 0
 
-                log.debug("Sending \(scrobbles.count) scrobbles...")
-                lastfm.scrobble(scrobbles) { (scrobbled, error) in
-                    if let error = error {
-                        let errorDict = error.0 ?? ["message": "Unknown"]
-                        self.log.warning("Sending scrobbles failed: \(error.1) \(String(describing: errorDict["message"]))")
-                        self.manageErrorResponse(errorDict, error.1)
-                        return
-                    }
-
-                    self.errorShown = false
-                    try! DBFacade.shared.removeScrobbles(scrobbles)
-                    self.log.info("Sent \(scrobbled.count) scrobbles")
-                    //TODO Do something about unscrobbled songs
-                    DistributedNotificationCenter.default().postNotificationName(
-                        AppDelegate.sentScrobblings,
-                        object: nil,
-                        userInfo: nil,
-                        options: .deliverImmediately
-                    )
-                    self.updateScrobbleCacheCount()
-                    if scrobbles.count == 50 {
-                        self.scrobbleNow()
-                    }
+    func connectListenBrainz(token: String, completion: @escaping (Result<String, Error>) -> Void) {
+        listenBrainz.validate(token: token) { result in
+            let result = result.flatMap { username -> Result<String, Error> in
+                do {
+                    let account = ListenBrainzAccount(username: username, token: token)
+                    try account.save()
+                    self.account = account
+                    self.pausedForAuthentication = false
+                    self.deliveryBlocked = false
+                    self.failures = 0
+                    self.menu.setLoggedInState(username)
+                    self.menu.updateDeliveryStatus(nil)
+                    self.nextRequestTime = max(self.nextRequestTime, .now() + .seconds(1))
+                    self.sendingPreferenceChanged()
+                    return .success(username)
+                } catch {
+                    return .failure(error)
                 }
             }
+            completion(result)
         }
+    }
+
+    func disconnectListenBrainz() {
+        do {
+            try ListenBrainzAccount.remove()
+            account = nil
+            pausedForAuthentication = false
+            deliveryBlocked = false
+            playbackNeedsUpdate = false
+            didPublishPlayback = false
+            queueRequested = false
+            manualFlush = false
+            includeHeldListens = false
+            deliveryTimer?.cancel()
+            deliveryTimer = nil
+            menu.setLoggedOutState()
+            menu.updateDeliveryStatus(nil)
+        } catch {
+            NSApp.presentError(error)
+        }
+    }
+
+    func sendingPreferenceChanged() {
+        guard account != nil else { return }
+        let sending = DBFacade.shared.sendScrobbles
+        if sending {
+            playbackNeedsUpdate = currentPlayback != nil
+            queueRequested = true
+        } else {
+            playbackNeedsUpdate = true
+        }
+        deliver()
+    }
+
+    func scrobbleNow(_ force: Bool = false) {
+        guard let account, !pausedForAuthentication, force || DBFacade.shared.sendScrobbles else { return }
+        if force {
+            do {
+                let held = try DBFacade.shared.countHeldListens()
+                if held > 0 && !includeHeldListens {
+                    let alert = NSAlert()
+                    alert.messageText = "Send plays saved before the ListenBrainz switch?"
+                    alert.informativeText = "There are \(held) older plays. Sending them will add them to the public ListenBrainz profile for \(account.username)."
+                    alert.addButton(withTitle: "Send New Plays Only")
+                    alert.addButton(withTitle: "Include Older Plays")
+                    alert.addButton(withTitle: "Cancel")
+                    let choice = alert.runModal()
+                    if choice == .alertThirdButtonReturn { return }
+                    guard self.account?.token == account.token else { return }
+                    includeHeldListens = choice == .alertSecondButtonReturn
+                }
+                manualFlush = true
+                deliveryBlocked = false
+            } catch {
+                NSApp.presentError(error)
+                return
+            }
+        }
+        queueRequested = true
+        deliver()
+    }
+
+    func retryListenBrainz() {
+        guard account != nil, !pausedForAuthentication else { return }
+        deliveryBlocked = false
+        menu.updateDeliveryStatus(nil)
+        sendingPreferenceChanged()
+    }
+
+    private func deliver() {
+        guard let account, !pausedForAuthentication, !deliveryBlocked, !deliveryBusy, deliveryTimer == nil else { return }
+        let sendsAutomatically = DBFacade.shared.sendScrobbles
+        let canSendQueue = queueRequested && (sendsAutomatically || manualFlush)
+        let playback = sendsAutomatically ? currentPlayback : nil
+
+        if playbackNeedsUpdate && playback == nil && !didPublishPlayback {
+            playbackNeedsUpdate = false
+        }
+        guard playbackNeedsUpdate || canSendQueue else { return }
+
+        if nextRequestTime > .now() {
+            let timer = DispatchWorkItem { [weak self] in
+                self?.deliveryTimer = nil
+                self?.deliver()
+            }
+            deliveryTimer = timer
+            DispatchQueue.main.asyncAfter(deadline: nextRequestTime, execute: timer)
+            return
+        }
+
+        if playbackNeedsUpdate {
+            playbackNeedsUpdate = false
+            beginRequest()
+            let completed: (Result<Void, Error>) -> Void = { result in
+                if self.account?.token == account.token {
+                    switch result {
+                    case .success:
+                        self.didPublishPlayback = playback != nil
+                    case .failure(let error):
+                        if self.isTransient(error) || self.isSubmissionRestricted(error) {
+                            self.playbackNeedsUpdate = true
+                        }
+                    }
+                }
+                self.finishRequest(result, token: account.token)
+            }
+            if let playback {
+                listenBrainz.playingNow(playback, token: account.token, completion: completed)
+            } else {
+                listenBrainz.clearPlayingNow(token: account.token, completion: completed)
+            }
+        } else {
+            deliverQueuedListens(to: account)
+        }
+    }
+
+    //TODO Do something about unscrobbled songs
+    private func deliverQueuedListens(to account: ListenBrainzAccount) {
+        do {
+            let rows = try DBFacade.shared.getListensForDelivery(
+                includeHeld: includeHeldListens, limit: ListenBrainz.maxBatchSize / 2)
+            let batch = rows.compactMap { row -> (NSManagedObject, ListenBrainz.Listen)? in
+                guard let timestamp = row.value(forKey: "timestamp") as? Date,
+                      let listen = ListenBrainz.Listen(SongMetadata(managedObject: row), at: timestamp) else { return nil }
+                return (row, listen)
+            }
+            guard !batch.isEmpty else {
+                resetFlush()
+                if !rows.isEmpty { menu.updateDeliveryStatus("Some saved listens could not be sent") }
+                return
+            }
+
+            beginRequest()
+            listenBrainz.submit(batch.map { $0.1 }, token: account.token) { result in
+                switch result {
+                case .success:
+                    do {
+                        try DBFacade.shared.removeScrobbles(batch.map { $0.0 })
+                        self.log.info("Sent \(batch.count) listens to ListenBrainz")
+                        NotificationCenter.default.post(name: AppDelegate.sentScrobblings, object: nil)
+                        self.updateScrobbleCacheCount()
+                    } catch {
+                        self.resetFlush()
+                        self.deliveryBusy = false
+                        self.menu.updateDeliveryStatus("Listens sent, but the local queue could not be updated")
+                        self.log.error("Could not update the listen queue: \(error.localizedDescription)")
+                        return
+                    }
+                case .failure(let error):
+                    if self.account?.token == account.token && !self.isTransient(error) &&
+                        !self.isSubmissionRestricted(error) {
+                        self.resetFlush()
+                    }
+                }
+                self.finishRequest(result, token: account.token)
+            }
+        } catch {
+            resetFlush()
+            menu.updateDeliveryStatus("Could not read the saved listens")
+        }
+    }
+
+    private func resetFlush() {
+        queueRequested = false
+        manualFlush = false
+        includeHeldListens = false
+    }
+
+    private func beginRequest() {
+        deliveryBusy = true
+        nextRequestTime = .now() + .seconds(1)
+    }
+
+    private func finishRequest(_ result: Result<Void, Error>, token: String) {
+        deliveryBusy = false
+        if account?.token == token {
+            switch result {
+            case .success:
+                failures = 0
+                menu.updateDeliveryStatus(nil)
+            case .failure(let error):
+                let http = error as? ListenBrainz.HTTPError
+                if http?.reason == .invalidToken {
+                    pausedForAuthentication = true
+                    includeHeldListens = false
+                    manualFlush = false
+                    menu.setLoggedOutState()
+                    menu.updateDeliveryStatus("Reconnect ListenBrainz to resume sending")
+                } else if isSubmissionRestricted(error) {
+                    deliveryBlocked = true
+                    let status: String
+                    switch http?.reason {
+                    case .unverifiedEmail: status = "Verify your MetaBrainz email to resume sending"
+                    case .pausedAccount: status = "ListenBrainz has paused this account"
+                    default: status = "ListenBrainz refused the upload. Your listens are saved"
+                    }
+                    menu.updateDeliveryStatus(status, canRetry: true,
+                                              needsVerifiedEmail: http?.reason == .unverifiedEmail)
+                } else if isTransient(error) {
+                    failures = min(failures + 1, 7)
+                    let seconds = max(http?.retryAfter ?? 0, min(300, pow(2, Double(failures))))
+                    nextRequestTime = .now() + min(seconds, 86_400)
+                    menu.updateDeliveryStatus("Could not reach ListenBrainz. Retrying automatically")
+                } else {
+                    menu.updateDeliveryStatus("ListenBrainz rejected a request. Saved listens stay on this Mac")
+                }
+                let status = http.map { "HTTP \($0.statusCode): " } ?? ""
+                log.warning("ListenBrainz request failed: \(status)\(error.localizedDescription)")
+            }
+        }
+        deliver()
+    }
+
+    private func isSubmissionRestricted(_ error: Error) -> Bool {
+        guard let http = error as? ListenBrainz.HTTPError, http.reason != .invalidToken else { return false }
+        return http.statusCode == 401 || http.statusCode == 403
+    }
+
+    private func isTransient(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        guard let http = error as? ListenBrainz.HTTPError else { return false }
+        return http.statusCode == 429 || http.statusCode >= 500
     }
 
     private func updateScrobbleCacheCount() {
         if let count = DBFacade.shared.getScrobblesCount() {
             menu.updateScrobbleCacheCount(count)
-        }
-    }
-
-    private var errorShown = false
-    private func manageErrorResponse(_ values: [String: Any?], _ statusCode: Int) {
-        if errorShown {
-            return
-        }
-
-        errorShown = true
-        DispatchQueue.main.async {
-            var message: String
-            var description: String
-            if statusCode >= 400 && statusCode < 500, let errorCode = values["error"] as? Int64 {
-                if errorCode == 9 {
-                    message = NSLocalizedString("LASTFM_ERROR_RELOGIN_MESSAGE", comment: "")
-                    description = NSLocalizedString("LASTFM_ERROR_RELOGIN_DESCRIPTION", comment: "")
-                } else if errorCode == 11 || errorCode == 16 {
-                    message = NSLocalizedString("LASTFM_ERROR_SERVERS_UNAVAILABLE_MESSAGE", comment: "")
-                    description = NSLocalizedString("LASTFM_ERROR_SERVERS_UNAVAILABLE_DESCRIPTION", comment: "")
-                } else if errorCode == 13 {
-                    message = NSLocalizedString("LASTFM_ERROR_INVALID_SIGNATURE_MESSAGE", comment: "")
-                    description = NSLocalizedString("LASTFM_ERROR_INVALID_SIGNATURE_DESCRIPTION", comment: "")
-                } else {
-                    message = NSLocalizedString("LASTFM_ERROR_UNKNOWN_MESSAGE", comment: "")
-                    let e = values["message"] as? String ?? ""
-                    description = NSLocalizedString("LASTFM_ERROR_UNKNOWN_DESCRIPTION", comment: "").replacingOccurrences(of: "%@", with: e)
-                }
-            } else if statusCode >= 500 {
-                message = NSLocalizedString("LASTFM_ERROR_SERVERS_UNAVAILABLE_MESSAGE", comment: "")
-                description = NSLocalizedString("LASTFM_ERROR_SERVERS_UNAVAILABLE_DESCRIPTION", comment: "")
-            } else {
-                message = NSLocalizedString("LASTFM_ERROR_UNKNOWN_MESSAGE", comment: "")
-                description = NSLocalizedString("LASTFM_ERROR_UNKNOWN_DESCRIPTION2", comment: "")
-            }
-
-            let alert = NSAlert()
-            alert.messageText = message
-            alert.informativeText = description
-            alert.addButton(withTitle: "Ok")
-
-            alert.runModal()
         }
     }
 
